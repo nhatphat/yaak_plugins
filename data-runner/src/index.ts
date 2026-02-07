@@ -1,9 +1,10 @@
 import { PluginDefinition } from "@yaakapp/api";
 import { parseFile, formatDataPreview } from "./fileReader";
-import { saveFilePath, loadFilePath, saveConfig, loadConfig, hasFilePath } from "./storage";
+import { saveFilePath, loadFilePath, saveConfig, loadConfig, hasFilePath, saveColumns } from "./storage";
 import { executeWithData, formatExecutionSummary } from "./dataRunner";
 import { DEFAULT_CONFIG } from "./types";
 import { log, clearLog, getLogFilePath, logError } from "./logger";
+import { runnerTemplateFunction } from "./templateFunction";
 
 export const plugin: PluginDefinition = {
     async init(ctx) {
@@ -67,6 +68,10 @@ export const plugin: PluginDefinition = {
 
                     // Save only the file path for this specific request
                     await saveFilePath(ctx, requestId, filePath);
+                    
+                    // Save columns for this specific request (for autocomplete)
+                    await saveColumns(ctx, requestId, result.data.columns);
+                    
                     log('File path saved for request', requestId, { filePath, rows: result.data.rows.length, columns: result.data.columns });
 
                     // Show success with preview
@@ -254,4 +259,6 @@ export const plugin: PluginDefinition = {
             },
         },
     ],
+    
+    templateFunctions: [runnerTemplateFunction],
 };

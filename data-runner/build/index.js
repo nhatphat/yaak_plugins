@@ -1499,36 +1499,6 @@ var DEFAULT_CONFIG = {
   stopOnError: false
 };
 
-// src/storage.ts
-var STORAGE_KEY_PREFIX = {
-  FILE_PATH: "dataRunner:filePath:",
-  CONFIG: "dataRunner:config:"
-};
-function getFilePathKey(requestId) {
-  return `${STORAGE_KEY_PREFIX.FILE_PATH}${requestId}`;
-}
-function getConfigKey(requestId) {
-  return `${STORAGE_KEY_PREFIX.CONFIG}${requestId}`;
-}
-async function saveFilePath(ctx, requestId, filePath) {
-  const data = {
-    filePath,
-    savedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  await ctx.store.set(getFilePathKey(requestId), data);
-}
-async function loadFilePath(ctx, requestId) {
-  const data = await ctx.store.get(getFilePathKey(requestId));
-  return data?.filePath ?? null;
-}
-async function saveConfig(ctx, requestId, config) {
-  await ctx.store.set(getConfigKey(requestId), config);
-}
-async function loadConfig(ctx, requestId) {
-  const config = await ctx.store.get(getConfigKey(requestId));
-  return config ?? DEFAULT_CONFIG;
-}
-
 // src/logger.ts
 var fs2 = __toESM(require("fs"));
 var path2 = __toESM(require("path"));
@@ -1575,6 +1545,51 @@ function clearLog() {
 }
 function getLogFilePath() {
   return LOG_FILE;
+}
+
+// src/storage.ts
+var STORAGE_KEY_PREFIX = {
+  FILE_PATH: "dataRunner:filePath:",
+  CONFIG: "dataRunner:config:",
+  COLUMNS: "dataRunner:columns:"
+};
+function getFilePathKey(requestId) {
+  return `${STORAGE_KEY_PREFIX.FILE_PATH}${requestId}`;
+}
+function getConfigKey(requestId) {
+  return `${STORAGE_KEY_PREFIX.CONFIG}${requestId}`;
+}
+function getColumnsKey(requestId) {
+  return `${STORAGE_KEY_PREFIX.COLUMNS}${requestId}`;
+}
+async function saveFilePath(ctx, requestId, filePath) {
+  const data = {
+    filePath,
+    savedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await ctx.store.set(getFilePathKey(requestId), data);
+}
+async function loadFilePath(ctx, requestId) {
+  const data = await ctx.store.get(getFilePathKey(requestId));
+  return data?.filePath ?? null;
+}
+async function saveConfig(ctx, requestId, config) {
+  await ctx.store.set(getConfigKey(requestId), config);
+}
+async function loadConfig(ctx, requestId) {
+  const config = await ctx.store.get(getConfigKey(requestId));
+  return config ?? DEFAULT_CONFIG;
+}
+async function saveColumns(ctx, requestId, columns) {
+  const key = getColumnsKey(requestId);
+  log("saveColumns - requestId:", requestId, "key:", key, "columns:", columns);
+  await ctx.store.set(key, columns);
+}
+async function loadColumns(ctx, requestId) {
+  const key = getColumnsKey(requestId);
+  const columns = await ctx.store.get(key);
+  log("loadColumns - requestId:", requestId, "key:", key, "found columns:", columns);
+  return columns ?? [];
 }
 
 // src/dataRunner.ts
@@ -1641,9 +1656,13 @@ function replacePlaceholders(str, rowData) {
   let result = str;
   for (const [key, value] of Object.entries(rowData)) {
     const placeholder = `{{${key}}}`;
+    const runnerPlaceholder = `runner.${key}`;
+    const yaakTemplatePlaceholder = `\${[ runner(column='${key}') ]}`;
     const urlEncodedPlaceholder = encodeURIComponent(placeholder);
     const replacement = value === null || value === void 0 ? "" : String(value);
     result = result.split(placeholder).join(replacement);
+    result = result.split(runnerPlaceholder).join(replacement);
+    result = result.split(yaakTemplatePlaceholder).join(replacement);
     result = result.split(urlEncodedPlaceholder).join(replacement);
   }
   return result;
@@ -1661,7 +1680,8 @@ function cloneAndReplaceRequest(httpRequest, rowData) {
       const replacedStr = replacePlaceholders(bodyStr, rowData);
       try {
         cloned.body = JSON.parse(replacedStr);
-      } catch {
+      } catch (error) {
+        log("Failed to parse replaced body, keeping as string:", replacedStr);
         cloned.body = replacedStr;
       }
     }
@@ -1693,13 +1713,19 @@ async function executeRequest(ctx, httpRequest, rowData, rowIndex) {
   const startTime = Date.now();
   try {
     const processedRequest = cloneAndReplaceRequest(httpRequest, rowData);
-    if (processedRequest.url && processedRequest.url.includes("{{")) {
-      log(`\u26A0\uFE0F WARNING: Row ${rowIndex} - URL contains unreplaced placeholders`, processedRequest.url);
-    }
     const response = await ctx.httpRequest.send({
       httpRequest: processedRequest
     });
     const duration = Date.now() - startTime;
+    if (!response) {
+      return {
+        rowIndex,
+        rowData,
+        success: false,
+        error: "Response is undefined - request may have been rejected by Yaak",
+        duration
+      };
+    }
     const status = response.status || 0;
     const success = status >= 200 && status < 300;
     if (!success) {
@@ -1758,6 +1784,64 @@ function formatExecutionSummary(summary) {
   return message;
 }
 
+// src/templateFunction.ts
+async function getAvailableColumns(ctx) {
+  try {
+    const requestId = await ctx.window.requestId();
+    log("Template function - ctx.window.requestId():", requestId);
+    if (!requestId) {
+      log("Template function - No requestId from ctx.window.requestId()");
+      return [];
+    }
+    const columns = await loadColumns(ctx, requestId);
+    log("Template function - loaded columns for request", requestId, ":", columns);
+    return columns;
+  } catch (error) {
+    logError("Failed to get available columns", error);
+    return [];
+  }
+}
+var runnerTemplateFunction = {
+  name: "runner",
+  description: "Access column values from loaded CSV/JSON data files",
+  previewType: "none",
+  args: [
+    {
+      type: "select",
+      name: "column",
+      label: "Column Name",
+      optional: false,
+      options: [],
+      dynamic: async (ctx, args) => {
+        const columns = await getAvailableColumns(ctx);
+        if (columns.length === 0) {
+          return {
+            options: [
+              {
+                label: "No data file loaded for this request",
+                value: ""
+              }
+            ]
+          };
+        }
+        return {
+          options: columns.map((col) => ({
+            label: col,
+            value: col
+          }))
+        };
+      }
+    }
+  ],
+  async onRender(ctx, args) {
+    const columnName = args.values.column;
+    if (!columnName) {
+      return null;
+    }
+    return `{{${columnName}}}`;
+  }
+};
+
 // src/index.ts
 var plugin = {
   async init(ctx) {
@@ -1807,6 +1891,7 @@ var plugin = {
             return;
           }
           await saveFilePath(ctx, requestId, filePath);
+          await saveColumns(ctx, requestId, result.data.columns);
           log("File path saved for request", requestId, { filePath, rows: result.data.rows.length, columns: result.data.columns });
           const preview = formatDataPreview(result.data, 3);
           await ctx.toast.show({
@@ -1964,7 +2049,8 @@ Concurrency: ${config.maxConcurrency}`;
         }
       }
     }
-  ]
+  ],
+  templateFunctions: [runnerTemplateFunction]
 };
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {

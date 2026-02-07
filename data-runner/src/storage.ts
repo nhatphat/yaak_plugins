@@ -1,9 +1,11 @@
 import { Context } from "@yaakapp/api";
 import { DataRunnerConfig, StoredFilePath, DEFAULT_CONFIG } from "./types";
+import { log } from "./logger";
 
 const STORAGE_KEY_PREFIX = {
     FILE_PATH: 'dataRunner:filePath:',
     CONFIG: 'dataRunner:config:',
+    COLUMNS: 'dataRunner:columns:',
 } as const;
 
 function getFilePathKey(requestId: string): string {
@@ -12,6 +14,10 @@ function getFilePathKey(requestId: string): string {
 
 function getConfigKey(requestId: string): string {
     return `${STORAGE_KEY_PREFIX.CONFIG}${requestId}`;
+}
+
+function getColumnsKey(requestId: string): string {
+    return `${STORAGE_KEY_PREFIX.COLUMNS}${requestId}`;
 }
 
 export async function saveFilePath(ctx: Context, requestId: string, filePath: string): Promise<void> {
@@ -43,4 +49,18 @@ export async function loadConfig(ctx: Context, requestId: string): Promise<DataR
 export async function hasFilePath(ctx: Context, requestId: string): Promise<boolean> {
     const filePath = await loadFilePath(ctx, requestId);
     return filePath !== null && filePath.length > 0;
+}
+
+// Column storage functions for per-request autocomplete
+export async function saveColumns(ctx: Context, requestId: string, columns: string[]): Promise<void> {
+    const key = getColumnsKey(requestId);
+    log('saveColumns - requestId:', requestId, 'key:', key, 'columns:', columns);
+    await ctx.store.set(key, columns);
+}
+
+export async function loadColumns(ctx: Context, requestId: string): Promise<string[]> {
+    const key = getColumnsKey(requestId);
+    const columns = await ctx.store.get<string[]>(key);
+    log('loadColumns - requestId:', requestId, 'key:', key, 'found columns:', columns);
+    return columns ?? [];
 }

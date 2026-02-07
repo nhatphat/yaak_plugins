@@ -87,20 +87,27 @@ export async function executeWithData(
 
 /**
  * Replace placeholders in a string with actual values from rowData
- * Supports: {{columnName}} syntax
- * Also handles URL-encoded placeholders: %7B%7BcolumnName%7D%7D
+ * Supports: 
+ * - {{columnName}} syntax
+ * - runner.columnName syntax
+ * - ${[ runner(column='columnName') ]} syntax (Yaak internal format)
+ * - URL-encoded placeholders: %7B%7BcolumnName%7D%7D
  */
 function replacePlaceholders(str: string, rowData: DataRow): string {
     let result = str;
     
-    // Replace {{columnName}} with actual values
+    // Replace {{columnName}}, runner.columnName, and Yaak template syntax with actual values
     for (const [key, value] of Object.entries(rowData)) {
         const placeholder = `{{${key}}}`;
+        const runnerPlaceholder = `runner.${key}`;
+        const yaakTemplatePlaceholder = `\${[ runner(column='${key}') ]}`;
         const urlEncodedPlaceholder = encodeURIComponent(placeholder); // %7B%7BcolumnName%7D%7D
         const replacement = value === null || value === undefined ? '' : String(value);
         
-        // Replace both normal and URL-encoded versions
+        // Replace all placeholder formats
         result = result.split(placeholder).join(replacement);
+        result = result.split(runnerPlaceholder).join(replacement);
+        result = result.split(yaakTemplatePlaceholder).join(replacement);
         result = result.split(urlEncodedPlaceholder).join(replacement);
     }
     
@@ -124,13 +131,16 @@ function cloneAndReplaceRequest(httpRequest: HttpRequest, rowData: DataRow): Htt
         if (typeof cloned.body === 'string') {
             cloned.body = replacePlaceholders(cloned.body, rowData);
         } else if (typeof cloned.body === 'object') {
-            // Convert to string, replace, then parse back
+            // Convert to string, replace placeholders, then parse back to object
             const bodyStr = JSON.stringify(cloned.body);
             const replacedStr = replacePlaceholders(bodyStr, rowData);
+            
             try {
+                // Parse back to object to maintain proper structure
                 cloned.body = JSON.parse(replacedStr);
-            } catch {
+            } catch (error) {
                 // If parse fails, keep as string
+                log('Failed to parse replaced body, keeping as string:', replacedStr);
                 cloned.body = replacedStr;
             }
         }
@@ -177,11 +187,6 @@ async function executeRequest(
     try {
         // Clone and replace placeholders
         const processedRequest = cloneAndReplaceRequest(httpRequest, rowData);
-        
-        // Warn if placeholders weren't replaced
-        if (processedRequest.url && processedRequest.url.includes('{{')) {
-            log(`⚠️ WARNING: Row ${rowIndex} - URL contains unreplaced placeholders`, processedRequest.url);
-        }
 
         // Send the request
         const response = await ctx.httpRequest.send({
@@ -189,6 +194,18 @@ async function executeRequest(
         });
 
         const duration = Date.now() - startTime;
+        
+        // Handle undefined response
+        if (!response) {
+            return {
+                rowIndex,
+                rowData,
+                success: false,
+                error: 'Response is undefined - request may have been rejected by Yaak',
+                duration,
+            };
+        }
+        
         const status = (response as any).status || 0;
         const success = status >= 200 && status < 300;
         
