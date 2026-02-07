@@ -1,0 +1,20 @@
+{
+  "name": "data-runner",
+  "private": true,
+  "version": "0.0.1",
+  "scripts": {
+    "build": "yaakcli build",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@yaakapp/cli": "^0.3.4",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.14"
+  },
+  "dependencies": {
+    "@types/papaparse": "^5.5.2",
+    "@yaakapp/api": "^0.8.0",
+    "papaparse": "^5.5.3"
+  }
+}
