@@ -1406,6 +1406,7 @@ async function parseCSV(filePath, fileName) {
             rows,
             columns,
             fileName,
+            filePath,
             loadedAt: (/* @__PURE__ */ new Date()).toISOString()
           }
         });
@@ -1451,6 +1452,7 @@ async function parseJSON(filePath, fileName) {
         rows,
         columns,
         fileName,
+        filePath,
         loadedAt: (/* @__PURE__ */ new Date()).toISOString()
       }
     };
@@ -1498,26 +1500,32 @@ var DEFAULT_CONFIG = {
 };
 
 // src/storage.ts
-var STORAGE_KEYS = {
-  DATA: "dataRunner:data",
-  CONFIG: "dataRunner:config"
+var STORAGE_KEY_PREFIX = {
+  DATA: "dataRunner:data:",
+  CONFIG: "dataRunner:config:"
 };
-async function saveData(ctx, data) {
-  await ctx.store.set(STORAGE_KEYS.DATA, data);
+function getDataKey(requestId) {
+  return `${STORAGE_KEY_PREFIX.DATA}${requestId}`;
 }
-async function loadData(ctx) {
-  const data = await ctx.store.get(STORAGE_KEYS.DATA);
+function getConfigKey(requestId) {
+  return `${STORAGE_KEY_PREFIX.CONFIG}${requestId}`;
+}
+async function saveData(ctx, requestId, data) {
+  await ctx.store.set(getDataKey(requestId), data);
+}
+async function loadData(ctx, requestId) {
+  const data = await ctx.store.get(getDataKey(requestId));
   return data ?? null;
 }
-async function saveConfig(ctx, config) {
-  await ctx.store.set(STORAGE_KEYS.CONFIG, config);
+async function saveConfig(ctx, requestId, config) {
+  await ctx.store.set(getConfigKey(requestId), config);
 }
-async function loadConfig(ctx) {
-  const config = await ctx.store.get(STORAGE_KEYS.CONFIG);
+async function loadConfig(ctx, requestId) {
+  const config = await ctx.store.get(getConfigKey(requestId));
   return config ?? DEFAULT_CONFIG;
 }
-async function hasData(ctx) {
-  const data = await loadData(ctx);
+async function hasData(ctx, requestId) {
+  const data = await loadData(ctx, requestId);
   return data !== null && data.rows.length > 0;
 }
 
@@ -1606,7 +1614,9 @@ async function executeWithData(ctx, httpRequest, data, config) {
       log("Stopping execution - stopOnError enabled");
       break;
     }
-    if (config.delayBetweenBatches > 0 && i + config.maxConcurrency < rows.length) {
+    const hasMoreBatches = i + config.maxConcurrency < rows.length;
+    if (config.delayBetweenBatches > 0 && hasMoreBatches) {
+      log(`Waiting ${config.delayBetweenBatches}ms before next batch...`);
       await sleep(config.delayBetweenBatches);
     }
   }
@@ -1761,11 +1771,15 @@ var plugin = {
       icon: "info",
       async onSelect(ctx, args) {
         try {
+          const requestId = args.httpRequest.id;
+          const existingData = await loadData(ctx, requestId);
+          const defaultFilePath = existingData?.filePath || "";
           const filePath = await ctx.prompt.text({
             id: "load-data-file",
             title: "Load Data File",
             label: "Enter the absolute path to your CSV or JSON file:",
             placeholder: "/path/to/your/data.csv",
+            defaultValue: defaultFilePath,
             description: "Supports .csv and .json files",
             required: true
           });
@@ -1776,7 +1790,7 @@ var plugin = {
             });
             return;
           }
-          log("Loading file:", filePath);
+          log("Loading file:", filePath, "for request:", requestId);
           await ctx.toast.show({
             message: "Loading file...",
             color: "info",
@@ -1792,11 +1806,11 @@ var plugin = {
             });
             return;
           }
-          await saveData(ctx, result.data);
-          log("Data loaded", { rows: result.data.rows.length, columns: result.data.columns });
+          await saveData(ctx, requestId, result.data);
+          log("Data loaded for request", requestId, { rows: result.data.rows.length, columns: result.data.columns });
           const preview = formatDataPreview(result.data, 3);
           await ctx.toast.show({
-            message: `Data loaded successfully!
+            message: `Data loaded successfully for this request!
 
 ${preview}`,
             color: "success",
@@ -1815,64 +1829,55 @@ ${preview}`,
     {
       label: "Configure Data Runner",
       icon: "info",
-      async onSelect(ctx) {
+      async onSelect(ctx, args) {
         try {
-          const currentConfig = await loadConfig(ctx);
-          const maxConcurrencyStr = await ctx.prompt.text({
-            id: "config-max-concurrency",
+          const requestId = args.httpRequest.id;
+          const currentConfig = await loadConfig(ctx, requestId);
+          const defaultValue = `max_concurrency=${currentConfig.maxConcurrency};delay_time=${currentConfig.delayBetweenBatches};stop_on_error=${currentConfig.stopOnError ? "yes" : "no"}`;
+          const configStr = await ctx.prompt.text({
+            id: "config-all",
             title: "Configure Data Runner",
-            label: "Maximum concurrent requests:",
-            placeholder: "10",
-            defaultValue: String(currentConfig.maxConcurrency),
-            description: "How many requests to send in parallel (1-100)",
+            label: "Enter configuration (key=value format):",
+            placeholder: "max_concurrency=10;delay_time=0;stop_on_error=no",
+            defaultValue,
+            description: "max_concurrency: parallel requests (1-100) | delay_time: ms wait after each batch | stop_on_error: yes/no to stop if request fails",
             required: true
           });
-          if (!maxConcurrencyStr) return;
-          const maxConcurrency = parseInt(maxConcurrencyStr, 10);
+          if (!configStr) return;
+          const config = {};
+          const pairs = configStr.split(";").map((s) => s.trim()).filter((s) => s);
+          for (const pair of pairs) {
+            const [key, value] = pair.split("=").map((s) => s.trim());
+            if (key && value !== void 0) {
+              config[key] = value;
+            }
+          }
+          const maxConcurrency = parseInt(config.max_concurrency || "10", 10);
           if (isNaN(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 100) {
             await ctx.toast.show({
-              message: "Max concurrency must be between 1 and 100",
+              message: "max_concurrency must be between 1 and 100",
               color: "danger"
             });
             return;
           }
-          const delayStr = await ctx.prompt.text({
-            id: "config-delay",
-            title: "Configure Data Runner",
-            label: "Delay between batches (milliseconds):",
-            placeholder: "0",
-            defaultValue: String(currentConfig.delayBetweenBatches),
-            description: "Optional delay to avoid overwhelming servers (0 for no delay)",
-            required: true
-          });
-          if (!delayStr) return;
-          const delay = parseInt(delayStr, 10);
+          const delay = parseInt(config.delay_time || "0", 10);
           if (isNaN(delay) || delay < 0) {
             await ctx.toast.show({
-              message: "Delay must be 0 or greater",
+              message: "delay_time must be 0 or greater",
               color: "danger"
             });
             return;
           }
-          const stopOnErrorStr = await ctx.prompt.text({
-            id: "config-stop-on-error",
-            title: "Configure Data Runner",
-            label: "Stop on first error? (yes/no):",
-            placeholder: "no",
-            defaultValue: currentConfig.stopOnError ? "yes" : "no",
-            description: "Whether to stop execution if a request fails",
-            required: true
-          });
-          if (!stopOnErrorStr) return;
-          const stopOnError = stopOnErrorStr.toLowerCase() === "yes" || stopOnErrorStr.toLowerCase() === "y";
-          await saveConfig(ctx, {
+          const stopOnErrorStr = (config.stop_on_error || "no").toLowerCase();
+          const stopOnError = stopOnErrorStr === "yes" || stopOnErrorStr === "y";
+          await saveConfig(ctx, requestId, {
             maxConcurrency,
             delayBetweenBatches: delay,
             stopOnError
           });
-          log("Config updated:", { maxConcurrency, delay, stopOnError });
+          log("Config updated for request", requestId, { maxConcurrency, delay, stopOnError });
           await ctx.toast.show({
-            message: `Configuration saved!
+            message: `Configuration saved for this request!
 
 Max Concurrency: ${maxConcurrency}
 Delay: ${delay}ms
@@ -1895,31 +1900,33 @@ Stop on Error: ${stopOnError ? "Yes" : "No"}`,
       icon: "check",
       async onSelect(ctx, args) {
         try {
-          log("Run with Data - started");
-          const hasLoadedData = await hasData(ctx);
+          const requestId = args.httpRequest.id;
+          log("Run with Data - started for request:", requestId);
+          const hasLoadedData = await hasData(ctx, requestId);
           if (!hasLoadedData) {
-            log("No data loaded - aborting");
+            log("No data loaded for request - aborting", requestId);
             await ctx.toast.show({
-              message: "No data loaded. Please use 'Load Data File' action first.",
+              message: "No data loaded for this request. Please use 'Load Data File' action first.",
               color: "warning",
               timeout: 5e3
             });
             return;
           }
-          const data = await loadData(ctx);
-          const config = await loadConfig(ctx);
+          const data = await loadData(ctx, requestId);
+          const config = await loadConfig(ctx, requestId);
           if (!data) {
-            log("Failed to load data from storage");
+            log("Failed to load data from storage for request", requestId);
             await ctx.toast.show({
               message: "Failed to load data. Please reload your data file.",
               color: "danger"
             });
             return;
           }
-          log("Executing with data:", { rows: data.rows.length, config });
+          log("Executing with data for request", requestId, { rows: data.rows.length, config });
           const confirmMessage = `Execute request with ${data.rows.length} rows?
 
 File: ${data.fileName}
+Path: ${data.filePath}
 Concurrency: ${config.maxConcurrency}`;
           await ctx.toast.show({
             message: confirmMessage,
@@ -1932,7 +1939,7 @@ Concurrency: ${config.maxConcurrency}`;
             timeout: 3e3
           });
           const summary = await executeWithData(ctx, args.httpRequest, data, config);
-          log("Execution completed:", summary);
+          log("Execution completed for request", requestId, summary);
           const resultMessage = formatExecutionSummary(summary);
           await ctx.toast.show({
             message: resultMessage,

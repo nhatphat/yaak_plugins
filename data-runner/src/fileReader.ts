@@ -75,6 +75,7 @@ async function parseCSV(filePath: string, fileName: string): Promise<ParseResult
                         rows,
                         columns,
                         fileName,
+                        filePath,
                         loadedAt: new Date().toISOString(),
                     },
                 });
@@ -128,6 +129,7 @@ async function parseJSON(filePath: string, fileName: string): Promise<ParseResul
                 rows,
                 columns,
                 fileName,
+                filePath,
                 loadedAt: new Date().toISOString(),
             },
         };

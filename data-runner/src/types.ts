@@ -12,6 +12,7 @@ export interface StoredData {
     rows: DataRow[];
     columns: string[];
     fileName: string;
+    filePath: string;
     loadedAt: string;
 }
 

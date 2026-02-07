@@ -54,8 +54,10 @@ export async function executeWithData(
             break;
         }
 
-        // Add delay between batches if configured
-        if (config.delayBetweenBatches > 0 && i + config.maxConcurrency < rows.length) {
+        // Add delay between batches if configured and there are more batches to process
+        const hasMoreBatches = i + config.maxConcurrency < rows.length;
+        if (config.delayBetweenBatches > 0 && hasMoreBatches) {
+            log(`Waiting ${config.delayBetweenBatches}ms before next batch...`);
             await sleep(config.delayBetweenBatches);
         }
     }
