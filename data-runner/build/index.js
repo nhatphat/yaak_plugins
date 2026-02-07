@@ -1501,21 +1501,25 @@ var DEFAULT_CONFIG = {
 
 // src/storage.ts
 var STORAGE_KEY_PREFIX = {
-  DATA: "dataRunner:data:",
+  FILE_PATH: "dataRunner:filePath:",
   CONFIG: "dataRunner:config:"
 };
-function getDataKey(requestId) {
-  return `${STORAGE_KEY_PREFIX.DATA}${requestId}`;
+function getFilePathKey(requestId) {
+  return `${STORAGE_KEY_PREFIX.FILE_PATH}${requestId}`;
 }
 function getConfigKey(requestId) {
   return `${STORAGE_KEY_PREFIX.CONFIG}${requestId}`;
 }
-async function saveData(ctx, requestId, data) {
-  await ctx.store.set(getDataKey(requestId), data);
+async function saveFilePath(ctx, requestId, filePath) {
+  const data = {
+    filePath,
+    savedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await ctx.store.set(getFilePathKey(requestId), data);
 }
-async function loadData(ctx, requestId) {
-  const data = await ctx.store.get(getDataKey(requestId));
-  return data ?? null;
+async function loadFilePath(ctx, requestId) {
+  const data = await ctx.store.get(getFilePathKey(requestId));
+  return data?.filePath ?? null;
 }
 async function saveConfig(ctx, requestId, config) {
   await ctx.store.set(getConfigKey(requestId), config);
@@ -1523,10 +1527,6 @@ async function saveConfig(ctx, requestId, config) {
 async function loadConfig(ctx, requestId) {
   const config = await ctx.store.get(getConfigKey(requestId));
   return config ?? DEFAULT_CONFIG;
-}
-async function hasData(ctx, requestId) {
-  const data = await loadData(ctx, requestId);
-  return data !== null && data.rows.length > 0;
 }
 
 // src/logger.ts
@@ -1772,15 +1772,15 @@ var plugin = {
       async onSelect(ctx, args) {
         try {
           const requestId = args.httpRequest.id;
-          const existingData = await loadData(ctx, requestId);
-          const defaultFilePath = existingData?.filePath || "";
+          const existingFilePath = await loadFilePath(ctx, requestId);
+          const defaultFilePath = existingFilePath || "";
           const filePath = await ctx.prompt.text({
             id: "load-data-file",
             title: "Load Data File",
             label: "Enter the absolute path to your CSV or JSON file:",
             placeholder: "/path/to/your/data.csv",
             defaultValue: defaultFilePath,
-            description: "Supports .csv and .json files",
+            description: "Supports .csv and .json files. Path will be saved and file read when running.",
             required: true
           });
           if (!filePath) {
@@ -1790,27 +1790,27 @@ var plugin = {
             });
             return;
           }
-          log("Loading file:", filePath, "for request:", requestId);
+          log("Validating file:", filePath, "for request:", requestId);
           await ctx.toast.show({
-            message: "Loading file...",
+            message: "Validating file...",
             color: "info",
             timeout: 2e3
           });
           const result = await parseFile(filePath);
           if (!result.success || !result.data) {
-            log("File parsing failed:", result.error);
+            log("File validation failed:", result.error);
             await ctx.toast.show({
-              message: `Failed to load file: ${result.error}`,
+              message: `Failed to validate file: ${result.error}`,
               color: "danger",
               timeout: 8e3
             });
             return;
           }
-          await saveData(ctx, requestId, result.data);
-          log("Data loaded for request", requestId, { rows: result.data.rows.length, columns: result.data.columns });
+          await saveFilePath(ctx, requestId, filePath);
+          log("File path saved for request", requestId, { filePath, rows: result.data.rows.length, columns: result.data.columns });
           const preview = formatDataPreview(result.data, 3);
           await ctx.toast.show({
-            message: `Data loaded successfully for this request!
+            message: `File path saved successfully!
 
 ${preview}`,
             color: "success",
@@ -1902,31 +1902,39 @@ Stop on Error: ${stopOnError ? "Yes" : "No"}`,
         try {
           const requestId = args.httpRequest.id;
           log("Run with Data - started for request:", requestId);
-          const hasLoadedData = await hasData(ctx, requestId);
-          if (!hasLoadedData) {
-            log("No data loaded for request - aborting", requestId);
+          const filePath = await loadFilePath(ctx, requestId);
+          if (!filePath) {
+            log("No file path saved for request - aborting", requestId);
             await ctx.toast.show({
-              message: "No data loaded for this request. Please use 'Load Data File' action first.",
+              message: "No file path saved for this request. Please use 'Load Data File' action first.",
               color: "warning",
               timeout: 5e3
             });
             return;
           }
-          const data = await loadData(ctx, requestId);
           const config = await loadConfig(ctx, requestId);
-          if (!data) {
-            log("Failed to load data from storage for request", requestId);
+          log("Loading file from path:", filePath);
+          await ctx.toast.show({
+            message: "Reading data file...",
+            color: "info",
+            timeout: 2e3
+          });
+          const result = await parseFile(filePath);
+          if (!result.success || !result.data) {
+            log("File reading failed:", result.error);
             await ctx.toast.show({
-              message: "Failed to load data. Please reload your data file.",
-              color: "danger"
+              message: `Failed to read file: ${result.error}`,
+              color: "danger",
+              timeout: 8e3
             });
             return;
           }
+          const data = result.data;
           log("Executing with data for request", requestId, { rows: data.rows.length, config });
           const confirmMessage = `Execute request with ${data.rows.length} rows?
 
 File: ${data.fileName}
-Path: ${data.filePath}
+Path: ${filePath}
 Concurrency: ${config.maxConcurrency}`;
           await ctx.toast.show({
             message: confirmMessage,

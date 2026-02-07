@@ -16,6 +16,11 @@ export interface StoredData {
     loadedAt: string;
 }
 
+export interface StoredFilePath {
+    filePath: string;
+    savedAt: string;
+}
+
 export interface ExecutionResult {
     rowIndex: number;
     rowData: DataRow;

@@ -1,6 +1,6 @@
 import { PluginDefinition } from "@yaakapp/api";
 import { parseFile, formatDataPreview } from "./fileReader";
-import { saveData, loadData, saveConfig, loadConfig, hasData } from "./storage";
+import { saveFilePath, loadFilePath, saveConfig, loadConfig, hasFilePath } from "./storage";
 import { executeWithData, formatExecutionSummary } from "./dataRunner";
 import { DEFAULT_CONFIG } from "./types";
 import { log, clearLog, getLogFilePath, logError } from "./logger";
@@ -20,9 +20,9 @@ export const plugin: PluginDefinition = {
                 try {
                     const requestId = args.httpRequest.id;
                     
-                    // Check if data is already loaded for this request to pre-fill the path
-                    const existingData = await loadData(ctx, requestId);
-                    const defaultFilePath = existingData?.filePath || "";
+                    // Check if file path already saved to pre-fill
+                    const existingFilePath = await loadFilePath(ctx, requestId);
+                    const defaultFilePath = existingFilePath || "";
                     
                     // Prompt for file path
                     const filePath = await ctx.prompt.text({
@@ -31,7 +31,7 @@ export const plugin: PluginDefinition = {
                         label: "Enter the absolute path to your CSV or JSON file:",
                         placeholder: "/path/to/your/data.csv",
                         defaultValue: defaultFilePath,
-                        description: "Supports .csv and .json files",
+                        description: "Supports .csv and .json files. Path will be saved and file read when running.",
                         required: true,
                     });
 
@@ -43,36 +43,36 @@ export const plugin: PluginDefinition = {
                         return;
                     }
 
-                    log('Loading file:', filePath, 'for request:', requestId);
+                    log('Validating file:', filePath, 'for request:', requestId);
 
                     // Show loading toast
                     await ctx.toast.show({
-                        message: "Loading file...",
+                        message: "Validating file...",
                         color: "info",
                         timeout: 2000,
                     });
 
-                    // Parse the file
+                    // Parse the file to validate it
                     const result = await parseFile(filePath);
 
                     if (!result.success || !result.data) {
-                        log('File parsing failed:', result.error);
+                        log('File validation failed:', result.error);
                         await ctx.toast.show({
-                            message: `Failed to load file: ${result.error}`,
+                            message: `Failed to validate file: ${result.error}`,
                             color: "danger",
                             timeout: 8000,
                         });
                         return;
                     }
 
-                    // Save the data for this specific request
-                    await saveData(ctx, requestId, result.data);
-                    log('Data loaded for request', requestId, { rows: result.data.rows.length, columns: result.data.columns });
+                    // Save only the file path for this specific request
+                    await saveFilePath(ctx, requestId, filePath);
+                    log('File path saved for request', requestId, { filePath, rows: result.data.rows.length, columns: result.data.columns });
 
                     // Show success with preview
                     const preview = formatDataPreview(result.data, 3);
                     await ctx.toast.show({
-                        message: `Data loaded successfully for this request!\n\n${preview}`,
+                        message: `File path saved successfully!\n\n${preview}`,
                         color: "success",
                         timeout: 10000,
                     });
@@ -175,36 +175,49 @@ export const plugin: PluginDefinition = {
                     const requestId = args.httpRequest.id;
                     log('Run with Data - started for request:', requestId);
                     
-                    // Check if data is loaded for this request
-                    const hasLoadedData = await hasData(ctx, requestId);
+                    // Check if file path is saved for this request
+                    const filePath = await loadFilePath(ctx, requestId);
                     
-                    if (!hasLoadedData) {
-                        log('No data loaded for request - aborting', requestId);
+                    if (!filePath) {
+                        log('No file path saved for request - aborting', requestId);
                         await ctx.toast.show({
-                            message: "No data loaded for this request. Please use 'Load Data File' action first.",
+                            message: "No file path saved for this request. Please use 'Load Data File' action first.",
                             color: "warning",
                             timeout: 5000,
                         });
                         return;
                     }
 
-                    // Load data and config for this specific request
-                    const data = await loadData(ctx, requestId);
+                    // Load config for this specific request
                     const config = await loadConfig(ctx, requestId);
 
-                    if (!data) {
-                        log('Failed to load data from storage for request', requestId);
+                    log('Loading file from path:', filePath);
+
+                    // Show loading toast
+                    await ctx.toast.show({
+                        message: "Reading data file...",
+                        color: "info",
+                        timeout: 2000,
+                    });
+
+                    // Read and parse the file
+                    const result = await parseFile(filePath);
+
+                    if (!result.success || !result.data) {
+                        log('File reading failed:', result.error);
                         await ctx.toast.show({
-                            message: "Failed to load data. Please reload your data file.",
+                            message: `Failed to read file: ${result.error}`,
                             color: "danger",
+                            timeout: 8000,
                         });
                         return;
                     }
 
+                    const data = result.data;
                     log('Executing with data for request', requestId, { rows: data.rows.length, config });
 
                     // Confirm execution
-                    const confirmMessage = `Execute request with ${data.rows.length} rows?\n\nFile: ${data.fileName}\nPath: ${data.filePath}\nConcurrency: ${config.maxConcurrency}`;
+                    const confirmMessage = `Execute request with ${data.rows.length} rows?\n\nFile: ${data.fileName}\nPath: ${filePath}\nConcurrency: ${config.maxConcurrency}`;
                     
                     await ctx.toast.show({
                         message: confirmMessage,
